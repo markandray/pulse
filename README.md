@@ -92,23 +92,44 @@ kubectl wait --for=condition=complete job/create-topics --timeout=180s
 docker build -t pulse:dev . && kind load docker-image pulse:dev --name pulse
 bash deploy/observability/apply.sh
 helm upgrade --install pulse deploy/helm/pulse
+kubectl rollout status deployment/pulse deployment/pulse-nginx --timeout=180s
 ```
 
 On macOS, run `open "http://localhost:8080/?room=demo"`; otherwise, visit
 <http://localhost:8080/?room=demo> in a browser.
 
-Dashboards: `kubectl port-forward svc/grafana 3000:3000` (Grafana),
-`svc/jaeger 16686:16686` (traces), `svc/prometheus 9090:9090`.
+Run each dashboard port-forward in a separate terminal and leave it running.
+
+```bash
+kubectl port-forward svc/grafana 3000:3000
+kubectl port-forward svc/jaeger 16686:16686
+kubectl port-forward svc/prometheus 9090:9090
+```
+
+Open the [Pulse dashboard in Grafana](http://localhost:3000/d/pulse/pulse),
+[Jaeger](http://localhost:16686), or [Prometheus](http://localhost:9090).
 
 ### Try breaking it
 
-Start drawing in a room, list the Pulse pods, then force-delete one. The browser
-should reconnect and the drawing should remain:
+Draw a rectangle in a room, list the Pulse pods, then force-delete one. A tab
+connected to that pod should reconnect with the rectangle still visible.
+Freehand strokes are ephemeral and can disappear when a tab reconnects.
 
 ```bash
 kubectl get pods -l app.kubernetes.io/name=pulse
 kubectl delete pod pulse-xxxxx-yyyyy --grace-period=0 --force   # a name from the list above
 ```
+
+## Operations notes
+
+- Kafka stores the event log on a PersistentVolume at
+  `KAFKA_LOG_DIRS=/var/lib/kafka/data`. Replacing the broker pod keeps the log.
+- If the durable topic is lost, restore it from backup if possible. The topic
+  must exist for Pulse to start, and Pulse rejects a checkpoint ahead of the
+  log. To start over deliberately, recreate the durable topic with the settings
+  in `deploy/infra/topics.yaml` and drop `log_boards` and `log_checkpoint` from
+  the `pulse` MongoDB database while Pulse is stopped. This discards the old
+  snapshots and lets Pulse rebuild from the available log.
 
 ## Observability
 
@@ -117,6 +138,16 @@ kubectl delete pod pulse-xxxxx-yyyyy --grace-period=0 --force   # a name from th
   log lag, snapshot health, replay duration.
 - **Traces**: one trace follows an event from the WebSocket on one pod, through
   Kafka, to the apply on every pod, with the context carried in Kafka headers.
+
+One rectangle event in Jaeger. The `kafka.publish` span branches into three
+`hub.apply` spans, one per Pulse pod.
+
+![Jaeger timeline with one Kafka publish and three hub apply spans](docs/jaeger-fanout.png)
+
+Grafana shows connections on all three pods, shape events applied, and client
+message rates from an 80-client load run.
+
+![Grafana Pulse dashboard with per-pod connections and event rates from an 80-client run](docs/grafana-load.png)
 
 ## Performance
 
@@ -228,6 +259,6 @@ internal/hub    rooms, boards, events, metrics, tracing hooks
 internal/eventlog   Kafka log, replay, strokes topic
 internal/store  Mongo snapshots and checkpoint
 web/            canvas client
-docs/           demo GIF
+docs/           demo GIF and observability screenshots
 deploy/         kind config, infra manifests, Helm chart, observability
 ```

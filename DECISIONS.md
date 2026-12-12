@@ -657,3 +657,24 @@ consume/apply path but not its function-level hotspot.
 - Strokes are excluded from persisted board state and are never replayed.
 - The consume/apply path has no CPU profile.
 - NGINX is not instrumented.
+
+## 33. The event log's data directory must be on the volume
+
+**Context:** The old broker lost `pulse-events` while MongoDB retained boards
+and a checkpoint. Inspecting the same Kafka image and configuration on a fresh
+cluster showed it storing the log under `/tmp/kafka-logs`. The mounted data
+volume was empty, so replacing the Kafka container could discard the log.
+
+**Decision:** The StatefulSet sets `KAFKA_LOG_DIRS` to `/var/lib/kafka/data`, the
+directory backed by the volume. The infrastructure job creates the durable
+topic. Pulse requires that topic at startup and rejects checkpoints ahead of the
+log. Pulse creates the short-retention stroke topic on demand.
+
+**Verification:** A clean README install retained both topic IDs, their retention
+settings, the durable topic's end offsets, and all three test records after
+replacing the Kafka pod. Replacing all three Pulse pods then restored the same
+three rectangles on every replica.
+
+**Trade-off:** Kafka still runs on a single broker and volume. If the durable
+log is lost and cannot be restored, resetting the demo requires recreating the
+topic and dropping the stale MongoDB snapshot collections.
