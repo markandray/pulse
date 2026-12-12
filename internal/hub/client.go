@@ -102,9 +102,7 @@ func (c *Client) writePump() {
 	}
 }
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true }, // dev only
-}
+var upgrader = websocket.Upgrader{}
 
 var podName, _ = os.Hostname()
 

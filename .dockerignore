@@ -4,3 +4,9 @@
 deploy/
 DECISIONS.md
 docker-compose.yml
+docs/
+README.md
+demo.mov
+frames/
+.env
+*.pem

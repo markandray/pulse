@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,5 +66,47 @@ func TestSaveCheckpointNeverMovesBackward(t *testing.T) {
 	b, offsets = load()
 	if b.Offset != 110 || b.Seq != 11 || len(b.Shapes) != 2 || offsets[0] != 110 {
 		t.Fatalf("newer write was rejected: board %+v, offsets %v", b, offsets)
+	}
+}
+
+func TestConcurrentFirstSnapshotsKeepTheHighestOffset(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	const rooms, writers = 100, 8
+	var wg sync.WaitGroup
+	for r := 0; r < rooms; r++ {
+		room := fmt.Sprintf("room-%d", r)
+		start := make(chan struct{})
+		for w := 1; w <= writers; w++ {
+			wg.Add(1)
+			go func(off int64) {
+				defer wg.Done()
+				<-start // all writers for a room race on its first insert
+				b := &hub.Board{Room: room, Seq: uint64(off), Partition: 0, Offset: off,
+					Shapes: map[string]hub.Shape{}}
+				if err := s.SaveCheckpoint(ctx, []*hub.Board{b}, map[int32]int64{0: off}); err != nil {
+					t.Errorf("save: %v", err)
+				}
+			}(int64(w * 10))
+		}
+		close(start)
+	}
+	wg.Wait()
+
+	boards, offsets, err := s.LoadCheckpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(boards) != rooms {
+		t.Fatalf("got %d boards, want %d", len(boards), rooms)
+	}
+	for _, b := range boards {
+		if b.Offset != writers*10 {
+			t.Errorf("%s ended at offset %d, want %d", b.Room, b.Offset, writers*10)
+		}
+	}
+	if offsets[0] != writers*10 {
+		t.Errorf("checkpoint = %d, want %d", offsets[0], writers*10)
 	}
 }

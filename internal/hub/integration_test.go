@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,34 @@ func startServer(t *testing.T) (*hub.Hub, string) {
 		h.Shutdown(ctx)
 	})
 	return h, "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+}
+
+func TestCrossOriginUpgradeIsRejected(t *testing.T) {
+	_, base := startServer(t)
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, resp, err := websocket.DefaultDialer.Dial(base+"?room=r1",
+		http.Header{"Origin": {"http://evil.example"}})
+	if err == nil {
+		c.Close()
+		t.Fatal("a cross-origin upgrade was accepted")
+	}
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("got %v, want 403", resp)
+	}
+
+	c, _, err = websocket.DefaultDialer.Dial(base+"?room=r1",
+		http.Header{"Origin": {"http://" + u.Host}})
+	if err != nil {
+		t.Fatalf("a same-origin upgrade was rejected: %v", err)
+	}
+	c.Close()
 }
 
 func dial(t *testing.T, base, room string) *websocket.Conn {

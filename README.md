@@ -8,7 +8,7 @@ replayable event log), MongoDB holds snapshots that keep restarts fast, and
 Kubernetes runs three interchangeable Go pods behind NGINX. Prometheus, Grafana and
 Jaeger show what it is doing.
 
-![Pulse demo](docs/demo.gif)...
+<!-- ![Pulse demo](docs/demo.gif) -->
 
 ## Architecture
 
@@ -20,7 +20,7 @@ flowchart LR
   K -->|"every pod consumes<br/>every event"| P
   P <-->|"strokes, 1 min retention"| KE[("Kafka<br/>pulse-events-ephemeral")]
   P -->|"snapshots + checkpoint<br/>monotonic writes"| M[("MongoDB")]
-  PR -.->|"scrapes /metrics on :9100"| P
+  PR["Prometheus"] -.->|"scrapes /metrics on :9100"| P
   PR --> G["Grafana"]
   P -.->|"OTLP traces"| J["Jaeger"]
 ```
@@ -76,8 +76,8 @@ Unit tests drive the hub with fake clients and a fake store. Integration tests r
 the real WebSocket handler, including **two and three instances on a simulated
 log** that behaves like Kafka (one total order, fan-out, replay). Store tests run
 against a scratch Mongo database when one is reachable. The real Kafka client is
-verified manually rather than by automated tests; see [Run it](#run-it) and
-[Try breaking it](#try-breaking-it) for the end-to-end checks.
+verified manually outside the automated test suite. See [Try breaking it](#try-breaking-it)
+and the chaos loop in [DECISIONS.md entry 23](DECISIONS.md#23-multi-instance-behaviour-is-tested-on-a-simulated-log).
 
 ## Run it
 
@@ -107,7 +107,7 @@ should reconnect and the drawing should remain:
 
 ```bash
 kubectl get pods -l app.kubernetes.io/name=pulse
-kubectl delete pod pulse-xxxxx-yyyyy --grace-period=0 --force  # use a name from the list above
+kubectl delete pod pulse-xxxxx-yyyyy --grace-period=0 --force   # a name from the list above
 ```
 
 ## Observability
@@ -124,11 +124,12 @@ Measured on one laptop: a 16-CPU, 7.75 GiB Docker Desktop VM running the kind
 cluster, with the load generator on the same machine. Treat these as figures for
 this setup, not as capacity limits of the design.
 
-Each run lasts 60 s: clients connect over 10 s, then each sends 2 shape events per
-second (about 60% moves, 20% adds, 20% deletes). Echo latency is end to end: the
-time from a client sending a shape until that shape comes back from the log, as
-whole-run percentiles. Where a row gives a range it is the min-max over the runs
-shown; rows without a run count are single runs.
+Each run lasts 60 s, including a 10 s ramp. Each client starts sending 2 shape
+events per second after connecting (about 60% moves, 20% adds, 20% deletes).
+Echo latency measures the time from sending an add until the sender receives
+its echo from the log. Percentiles cover echoes received during the run. Where a row gives a range it is the min-max over the runs
+shown unless a cell gives a smaller count of recorded runs. Rows without a run
+count are single runs.
 
 | Clients | Rooms | Events/s offered | Peak outbound msgs/s | Echo p50 / p95 | Clients dropped |
 |---|---|---|---|---|---|
@@ -143,7 +144,7 @@ shown; rows without a run count are single runs.
 
 Findings:
 
-- **Up to 300 clients (600 events/s) every run coped**: p95 stayed under 140 ms.
+- **Up to 300 clients (600 events/s) every 10- or 20-room run coped**: p95 stayed under 140 ms.
   At 800 and 1,500 clients every run fell far behind.
 - **400 clients (800 events/s) is the edge.** Of six runs, two coped (p95 0.15 s
   and 0.31 s) and four fell behind (p95 3.5-16.1 s). Four runs were confirmed
@@ -155,10 +156,9 @@ Findings:
 - **Overload latencies are lower bounds and depend on run length.** A backlog
   grows for as long as the load lasts, and events still queued when a run ends
   are never timed. In the 800-client run that counted unreturned adds, 5,252 of
-  18,641 adds (28.2%) had not echoed by the end; a small part belongs to the 71
-  clients the generator reported dropped, which could no longer receive their
-  echoes. Read the 800- and 1,500-client latencies as "at least this bad, after
-  60 s".
+  18,641 adds (28.2%) had not echoed by the end. The generator reported 71
+  dropped clients, and the data does not attribute the unreturned adds by cause.
+  Read the 800- and 1,500-client latencies as "at least this bad, after 60 s".
 - **Fan-out is the multiplier.** Outbound traffic is events per second times
   clients per room. The same offered input in one room produced about 7.5 times
   the peak outbound traffic of the 20-room run, and the generator reported 78
@@ -182,7 +182,8 @@ Findings:
 - Pod memory stayed modest: about 133 MiB at most in the heaviest run, about
   104 MiB over the last six hours of metrics, and no restarts.
 - **Replaying the whole log** (354,190 records, no snapshots, no clients) took
-  4.2 s, about 85,000 records/s. With snapshots a restart usually replays nothing.
+  4.2 s, about 85,000 records/s. With a checkpoint at the end of the log, a
+  restart replays nothing.
 
 No single number characterises the system near its edge, and the generator shares
 the machine with the cluster, so these figures describe this laptop, not the
@@ -192,8 +193,10 @@ Run it yourself: `go run ./cmd/loadgen -clients 200 -rooms 20 -rate 2`.
 
 ## Limitations and next steps
 
-- **No authentication or authorization.** Anyone with a room's URL can join and
-  edit it, and the WebSocket origin check is disabled (a development shortcut).
+- **No authentication or authorization.** Anyone with a room's URL can edit
+  it, and any client can create unlimited rooms (boards are never evicted from
+  memory). The WebSocket upgrade enforces same-origin for browsers.
+- Strokes can silently stop crossing pods if the stroke consumer fails.
 - **Ingress is unbounded.** Add per-connection rate limits and a bounded publish
   queue that sheds load instead of letting latency grow.
 - **The apply path is not profiled.** The metrics show the pods fall behind the
@@ -207,9 +210,13 @@ Run it yourself: `go run ./cmd/loadgen -clients 200 -rooms 20 -rate 2`.
   deployment would need to compact or archive history behind the snapshot
   checkpoint.
 - Mouse-move events are sent one by one; batching would cut message volume.
-- Kafka and Mongo are single replicas, so "durable" means one broker's disk;
-  NGINX is not instrumented; Jaeger and Prometheus keep data in memory only; the
-  demo Grafana has no login.
+- Kafka and Mongo each run on a single replica. NGINX is not instrumented and
+  the demo Grafana has no login.
+- Jaeger keeps traces in memory and Prometheus keeps metrics in pod-local
+  storage. Each loses its data when its pod is replaced.
+- Follow-ups include handling errors from background goroutines without
+  `log.Fatal`, making consumer delivery interruptible, and shutting down the
+  metrics listener explicitly.
 - Undo history lives in the browser and is lost on refresh; there is no redo.
 - The latency metric assumes pod clocks agree, which is true on one host only.
 

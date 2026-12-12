@@ -79,10 +79,7 @@ type checkpointDoc struct {
 // furthest ahead wins, and a slower instance can never undo their work.
 func (s *Store) SaveCheckpoint(ctx context.Context, boards []*hub.Board, offsets map[int32]int64) error {
 	for _, b := range boards {
-		_, err := s.logBoards.ReplaceOne(ctx,
-			bson.M{"_id": b.Room, "offset": bson.M{"$lt": b.Offset}},
-			b, options.Replace().SetUpsert(true))
-		if err != nil && !mongo.IsDuplicateKeyError(err) {
+		if err := s.replaceIfNewer(ctx, b); err != nil {
 			return err
 		}
 	}
@@ -96,6 +93,22 @@ func (s *Store) SaveCheckpoint(ctx context.Context, boards []*hub.Board, offsets
 	_, err := s.checkpoint.UpdateOne(ctx, bson.M{"_id": "offsets"},
 		bson.M{"$max": highest}, options.UpdateOne().SetUpsert(true))
 	return err
+}
+
+// replaceIfNewer stores b unless a snapshot at an equal or later offset exists.
+// On a room's first save, a duplicate key can mean an older snapshot was
+// inserted concurrently. Retry the conditional replace before treating the
+// duplicate key as evidence that the room is already at or past b.Offset.
+func (s *Store) replaceIfNewer(ctx context.Context, b *hub.Board) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		_, err := s.logBoards.ReplaceOne(ctx,
+			bson.M{"_id": b.Room, "offset": bson.M{"$lt": b.Offset}},
+			b, options.Replace().SetUpsert(true))
+		if err == nil || !mongo.IsDuplicateKeyError(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoadCheckpoint returns every saved board and the per-partition offsets to

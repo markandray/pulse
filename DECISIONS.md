@@ -3,7 +3,13 @@
 Architecture decisions for Pulse, a realtime collaborative whiteboard.
 Each entry: context, decision, alternatives considered, trade-off.
 
-Status: Week 2 in progress (persistence done, reconnect/resync next).
+## Index
+
+- **Hub, connections and room state** (1–10) — state ownership, connection pumps, slow clients, heartbeats, sequencing, strokes, shape IDs, validation and joining.
+- **Persistence, client recovery and testing** (11–17) — snapshots, the store interface, concurrency tests, reconnect, containers, shutdown and test layers.
+- **Event log and multi-instance state** (18–23) — Kafka, checkpoints, undo, stroke fan-out, monotonic writes and simulated-log tests.
+- **Deployment and operations** (24–30) — health checks, Helm, NGINX, routing, metrics and tracing.
+- **Performance** (31–32) — load test method and overload behaviour.
 
 ---
 
@@ -71,7 +77,7 @@ messages grow (for example batched strokes or large shapes).
 ## 5. Server sequences events (replaces "server relays opaque bytes")
 
 **Status:** Supersedes the week 1 design where the server relayed raw bytes
-without parsing.
+without parsing. Decision 18 superseded the original local sequencing path in Kafka mode.
 
 **Context:** With a pure relay, ordering depended on which message happened
 to arrive last, different clients could see different orders, and the server
@@ -154,7 +160,7 @@ reloads (see known gaps).
 
 ## 10. Load persisted boards when clients join
 
-When persistence is enabled, `ServeWS` loads the requested room before
+In standalone mode with persistence enabled, `ServeWS` loads the requested room before
 upgrading the WebSocket and passes the result to the hub as a preload. The
 hub uses it only if the room is not already in memory, because memory is
 newer than the database.
@@ -173,19 +179,16 @@ a future optimization could avoid repeated reads for in-memory rooms.
 ## 11. Persist debounced board snapshots
 
 The hub saves dirty board snapshots on a one-second interval instead of
-writing every event to MongoDB. This reduces database load, but a crash can
-lose up to one interval of edits. Week 3's Kafka log is the intended durable
-event-log solution.
+writing every event to MongoDB. This reduces database load. In standalone mode,
+a crash can lose recent edits since the last successful save. In Kafka mode,
+the event log is the source of truth (decision 18).
 
 The hub sends the persister a copy of the board, not the live one. The hub
 keeps mutating its own maps, so sharing them with the persister would be a
 data race.
 
-Failed saves are logged but not retried until the room changes again. A small
-future improvement is to mark the room dirty again after a failed save.
-
-Graceful shutdown now flushes dirty boards on SIGINT/SIGTERM. A hard kill, OOM,
-or crash can still lose edits from the last interval.
+Failed saves mark the room dirty again for retry (decision 19). The shutdown
+flush on SIGINT/SIGTERM is addressed in decision 16.
 
 The persister processes snapshots in one goroutine, serializing writes so an
 older snapshot cannot overwrite a newer one.
@@ -276,8 +279,8 @@ interval on every deploy; write every event to the database synchronously.
 
 **Trade-off:** `http.Server.Shutdown` does not wait for hijacked WebSocket
 connections, so the hub needs its own shutdown path and ordering has to be
-explicit. A hard kill, OOM, or crash still loses up to one interval of edits,
-which only the week 3 event log can fix. The flush interval is configurable
+explicit. In standalone mode, a hard kill, OOM or crash can lose edits since the
+last successful save. In Kafka mode, replay recovers logged edits (decision 18). The flush interval is configurable
 (`PERSIST_INTERVAL`), so the test can prove the final flush is the one that
 saved the data.
 
@@ -316,9 +319,9 @@ hub applies an event only when it comes back from the log: it assigns the
 room's next `seq`, applies it, and broadcasts to every client in the room,
 including the sender. Because every instance reads the same ordered stream
 and counts the same way, instances agree on `seq` without coordinating. Each
-instance consumes without a consumer group, from the beginning of every
-partition, so it both receives every event (fan-out) and rebuilds its boards
-by replay on startup. An instance does not accept connections until replay has
+instance consumes without a consumer group and receives every new event. On
+startup it restores boards and resumes each partition after its checkpoint
+(decision 19), or replays from the beginning if there is no checkpoint. An instance does not accept connections until replay has
 reached the log's end offsets as they were at startup. The topic has infinite
 retention. Records are validated again when consumed, so a malformed record is
 skipped and cannot crash the hub or consume a `seq`.
@@ -329,11 +332,10 @@ work-sharing, not fan-out); Redis pub/sub (fan-out only, no durable log).
 
 **Trade-off:** Anything a client has seen echoed is already in the log, so it
 survives a crash, and the log doubles as the replay source for undo. The costs
-are an extra round trip on every shape action, startup time that grows with the
-log (step 3 adds snapshots that record the offset they cover so only the tail
-is replayed), unbounded topic growth, and a failed publish that simply drops
-the action (it is logged, and the client never sees an echo). Freehand strokes
-still use a local relay, so they do not reach other instances yet.
+include an extra round trip on every shape action, replay time since the last
+checkpoint (decision 19), and unbounded topic growth. A failed publish drops
+the action, logs the error, and sends no echo. Freehand strokes use a separate
+short-retention topic for cross-instance fan-out (decision 21).
 
 ## 19. Snapshots with log offsets bound the replay; failed saves retry
 
@@ -361,9 +363,8 @@ on the age of the log, and the log stays the source of truth: a lost or stale
 snapshot only costs replay time. The price is more moving parts and an
 ordering argument to maintain. The partition count of the topic must never
 change, because it would remap room keys to different partitions and break
-both ordering and the per-board offsets. Snapshots assume a single writer;
-with two instances an older snapshot can overwrite a newer one, which step 5
-must fix.
+both ordering and the per-board offsets. Multi-writer safety is addressed in
+decision 22.
 
 ## 20. Undo is a client-side compensating event
 
@@ -420,9 +421,12 @@ events.
 
 **Decision:** A board document is replaced only if its stored offset is lower
 than the incoming one, and each partition's checkpoint advances with `$max`.
-Neither can move backward whichever instance writes, and a rejected write only
-means a newer snapshot already exists. All instances compute identical state
-from the same log, so any of their snapshots is valid.
+Neither can move backward whichever instance writes. All instances compute
+identical state from the same log, so any of their snapshots is valid.
+
+A room's first snapshot can race with a concurrent insert of an older one, so
+a duplicate-key error is retried once, and only a second collision is read as
+“an equal or later snapshot exists”. A concurrent test covers this.
 
 **Alternatives:** Leader election with a lease so one instance writes; one
 checkpoint document per instance.
@@ -441,8 +445,13 @@ log: one total order, delivery to every attached instance, replay on attach, and
 an ephemeral channel that skips the sender. Two or three real hubs with real
 WebSocket servers run on it, and tests check shared ordering, the same seq on
 both instances, stroke delivery exactly once, and a fresh instance rebuilding
-from the full log. The Kafka client itself is covered by the manual Docker
-checks.
+from the full log. The Kafka client itself is verified manually on the kind deployment.
+
+**Manual chaos loop:** Open the same room in two browsers and confirm distinct
+`X-Pulse-Pod` response headers. Draw and confirm both views agree. Follow the
+README’s [Try breaking it](README.md#try-breaking-it) procedure for the pod
+serving one browser. Check that the affected browser reconnects with its board
+intact and that new edits reach both views. Repeat after the replica is ready.
 
 **Trade-off:** The tests are fast and deterministic, but the real Kafka
 producer, consumer and offset handling are not covered automatically.
@@ -544,9 +553,10 @@ pod applies every event, event-rate panels use a max across pods, not a sum.
 
 **Decision:** Metrics are served on port 9100, separate from the public port and
 never routed through NGINX. Prometheus finds pods through Kubernetes service
-discovery and scrapes them directly. Prometheus and Grafana run as plain
-single-replica Deployments with data in `emptyDir`, and Grafana is provisioned
-from ConfigMaps with anonymous access, for local use only.
+discovery and scrapes them directly. Prometheus stores its TSDB in an
+`emptyDir` volume. Grafana has no persistent data volume and is provisioned
+from ConfigMaps with anonymous access for local use. Both run as
+single-replica Deployments.
 
 **Alternatives:** The kube-prometheus-stack chart with the Prometheus operator.
 
@@ -587,7 +597,8 @@ measured end to end by embedding the send time in the id of each added shape and
 subtracting it when the shape is echoed back from the log. Room size is varied
 on purpose, because outbound traffic is events per second multiplied by clients
 per room. Clients delete their shapes on exit, since the log is permanent.
-Tracing is sampled at 1% during the test.
+The chart defaults to full tracing. The load test procedure sets sampling to
+1%.
 
 **Trade-off:** The generator, the cluster, Docker's VM and the browser share one
 laptop, so absolute numbers describe this machine and are only meaningful next
@@ -609,12 +620,12 @@ of the spread has not been established. The edge for this setup is roughly
 600-800 events/s.
 
 Across three 800-client runs, p50 echo latency ranged from 6.2 to 11.6 s and
-p95 from 17.6 to 31.1 s; generator-reported drops ranged from 6 to 71. In an
-instrumented 800-client run, 28.2% of adds had not echoed at run end. Echo
-percentiles include only adds echoed before the loadgen stops; queued events
-are censored, making overload latency a lower bound. A prior 800-client run
+p95 from 17.6 to 31.1 s. The generator recorded 6 and 71 drops in the two
+runs with counts. In the 800-client run that counted unreturned adds, 28.2%
+of adds had not echoed by the end. Echo percentiles include only adds echoed
+before the generator stops. Pending events make overload latency a lower bound. A prior 800-client run
 showed every pod's consumer lag at about 56-61k records, while the fullest
-per-client send queue stayed below 29 of 64 slots (sampled once per second) and
+per-client send queue reached 29 of 64 slots (sampled once per second) and
 each pod used about 2 CPU cores. One 800-client run dropped 71 clients, so slow
 receivers are a secondary effect.
 
@@ -636,5 +647,13 @@ before real use. Room-aware routing could scale the apply rate, but would add
 complexity. No CPU profile was captured, so the evidence identifies the
 consume/apply path but not its function-level hotspot.
 
----
+## Known gaps
 
+- Ingress is unbounded. There is no per-connection rate limit.
+- Rooms have no authentication or authorization, and the WebSocket origin check is disabled.
+- The main event log is never truncated.
+- Boards are never evicted from hub memory.
+- Shape z-order can change after a reload.
+- Strokes are excluded from persisted board state and are never replayed.
+- The consume/apply path has no CPU profile.
+- NGINX is not instrumented.
