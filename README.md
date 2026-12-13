@@ -262,3 +262,7 @@ web/            canvas client
 docs/           demo GIF and observability screenshots
 deploy/         kind config, infra manifests, Helm chart, observability
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
