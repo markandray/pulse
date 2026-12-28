@@ -17,7 +17,8 @@ Good places to start are the
 
 ## Set up
 
-You need the Go version in [go.mod](go.mod) or newer, and Docker for MongoDB.
+You need the Go version in [go.mod](go.mod) or newer, and Docker for MongoDB
+and Kafka.
 Fork and clone the repository, then start a throwaway MongoDB:
 
 ```bash
@@ -52,12 +53,19 @@ go test -race ./...
 `gofmt` and `go mod tidy -diff` should print nothing. CI also builds the Docker
 image, then lints and renders the Helm chart.
 
-**The store tests skip when MongoDB is not running.** Start it first if you
-change `internal/store`. They fail instead of skipping in CI.
+**Some tests skip when a service is not running.** `internal/store` needs
+MongoDB and `internal/eventlog` needs Kafka on `localhost:9092`. Start the one
+your change touches. In CI these tests fail instead of skipping.
 
-No automated test covers the real Kafka client. If you change
-`internal/eventlog`, follow [Try breaking it](README.md#try-breaking-it) on the
-kind deployment and describe the result in the pull request.
+```bash
+docker run --rm -d --name pulse-kafka -p 127.0.0.1:9092:9092 apache/kafka:3.9.0
+```
+
+Kafka takes a few seconds to start. Stop it with `docker stop pulse-kafka`.
+
+No automated test covers broker restarts or lost connections. If your change
+affects them, follow [Try breaking it](README.md#try-breaking-it) on the kind
+deployment and describe the result in the pull request.
 
 ## Conventions
 

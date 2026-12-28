@@ -446,7 +446,10 @@ log: one total order, delivery to every attached instance, replay on attach, and
 an ephemeral channel that skips the sender. Two or three real hubs with real
 WebSocket servers run on it, and tests check shared ordering, the same seq on
 both instances, stroke delivery exactly once, and a fresh instance rebuilding
-from the full log. The Kafka client itself is verified manually on the kind deployment.
+from the full log. The Kafka client has its own tests in `internal/eventlog`,
+which run on a real broker: replay order and readiness, resuming from a
+checkpoint, fan-out, stroke delivery, trace headers, and hubs that restart from
+a checkpoint. They always run in CI and skip locally when Kafka is not running.
 
 **Manual chaos loop:** Open the same room in two browsers and confirm distinct
 `X-Pulse-Pod` response headers. Draw and confirm both views agree. Follow the
@@ -454,8 +457,9 @@ README’s [Try breaking it](README.md#try-breaking-it) procedure for the pod
 serving one browser. Check that the affected browser reconnects with its board
 intact and that new edits reach both views. Repeat after the replica is ready.
 
-**Trade-off:** The tests are fast and deterministic, but the real Kafka
-producer, consumer and offset handling are not covered automatically.
+**Trade-off:** The hub tests stay fast and deterministic, but the simulated
+log has to keep matching Kafka's behaviour. Broker restarts and lost connections
+are not covered automatically, so the chaos loop still matters.
 
 ## 24. Liveness and readiness are separate, and shutdown drains first
 

@@ -77,8 +77,9 @@ go test -race ./...
 Unit tests drive the hub with fake clients and a fake store. Integration tests run
 the real WebSocket handler, including **two and three instances on a simulated
 log** that behaves like Kafka (one total order, fan-out, replay). Store tests run
-against a scratch Mongo database when one is reachable, and always in CI. The real
-Kafka client is verified manually outside the automated test suite. See [Try breaking it](#try-breaking-it)
+against a scratch Mongo database, and event log tests against scratch topics on a
+real Kafka broker. Both skip locally when the service is not running, and always run
+in CI. Broker and pod failures are checked by hand: see [Try breaking it](#try-breaking-it)
 and the chaos loop in [DECISIONS.md entry 23](DECISIONS.md#23-multi-instance-behaviour-is-tested-on-a-simulated-log).
 
 ## Run it
