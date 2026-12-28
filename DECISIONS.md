@@ -305,8 +305,9 @@ WebSocket connection.
 snapshot as a "you are registered" signal and by proving isolation through
 event ordering instead of waiting for silence. The cost is that a few tests
 depend on the exact join protocol, so a change to it means updating them.
-Mongo itself is not covered here: persistence is tested against a fake store,
-so the real driver path is only exercised by the manual Docker checks.
+These two layers use a fake store. Separate tests in `internal/store` cover
+checkpoint writes on a real MongoDB: they always run in CI and skip locally
+when MongoDB is not running.
 
 ## 18. The Kafka log is the source of truth; seq is assigned on consume
 
@@ -650,7 +651,7 @@ consume/apply path but not its function-level hotspot.
 ## Known gaps
 
 - Ingress is unbounded. There is no per-connection rate limit.
-- Rooms have no authentication or authorization, and the WebSocket origin check is disabled.
+- Rooms have no authentication or authorization. The WebSocket upgrade only enforces same-origin for browsers.
 - The main event log is never truncated.
 - Boards are never evicted from hub memory.
 - Shape z-order can change after a reload.

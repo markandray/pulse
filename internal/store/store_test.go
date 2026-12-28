@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,9 @@ func testStore(t *testing.T) *Store {
 	name := fmt.Sprintf("pulse_test_%d", time.Now().UnixNano())
 	s, err := NewDB(ctx, "mongodb://localhost:27017", name)
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("mongo not reachable in CI: %v", err)
+		}
 		t.Skipf("mongo not reachable: %v", err)
 	}
 	t.Cleanup(func() {
