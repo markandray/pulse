@@ -17,8 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
-      # The store tests need a real MongoDB. They skip without one locally, but
-      # fail when CI is set, so a broken service cannot pass unnoticed.
+      # The store and event log tests need a real MongoDB and Kafka. They skip
+      # without one locally, but fail when CI is set, so a broken service cannot
+      # pass unnoticed.
       mongo:
         image: mongo:7
         ports:
@@ -27,6 +28,15 @@ jobs:
           --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1})'"
           --health-interval 5s
           --health-timeout 5s
+          --health-retries 12
+      kafka:
+        image: apache/kafka:3.9.0 # same as deploy/infra/kafka.yaml
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s
+          --health-timeout 10s
           --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
