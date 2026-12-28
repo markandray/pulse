@@ -1,5 +1,7 @@
 # Pulse
 
+[![CI](https://github.com/markandray/pulse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/markandray/pulse/actions/workflows/ci.yml)
+
 A realtime collaborative whiteboard. Students join a room, draw and move shapes,
 and everyone sees every change instantly, whichever server they are connected to.
 
@@ -75,8 +77,8 @@ go test -race ./...
 Unit tests drive the hub with fake clients and a fake store. Integration tests run
 the real WebSocket handler, including **two and three instances on a simulated
 log** that behaves like Kafka (one total order, fan-out, replay). Store tests run
-against a scratch Mongo database when one is reachable. The real Kafka client is
-verified manually outside the automated test suite. See [Try breaking it](#try-breaking-it)
+against a scratch Mongo database when one is reachable, and always in CI. The real
+Kafka client is verified manually outside the automated test suite. See [Try breaking it](#try-breaking-it)
 and the chaos loop in [DECISIONS.md entry 23](DECISIONS.md#23-multi-instance-behaviour-is-tested-on-a-simulated-log).
 
 ## Run it
@@ -262,6 +264,10 @@ web/            canvas client
 docs/           demo GIF and observability screenshots
 deploy/         kind config, infra manifests, Helm chart, observability
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and conventions.
 
 ## License
 
