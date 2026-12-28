@@ -242,6 +242,18 @@ func TestMalformedMessagesAreIgnored(t *testing.T) {
 	}
 }
 
+// expectClosed fails unless the server has closed the connection. A read that
+// times out is also an error, but it means the connection is still open.
+func expectClosed(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := c.ReadMessage()
+	var ne net.Error
+	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		t.Fatalf("the server kept the connection open (read: %v)", err)
+	}
+}
+
 func TestOversizedMessageDropsClient(t *testing.T) {
 	_, base := startServer(t)
 	a := dial(t, base, "r1")
@@ -252,12 +264,7 @@ func TestOversizedMessageDropsClient(t *testing.T) {
 	big := bytes.Repeat([]byte("x"), 16*1024) // limit is 8 KB
 	a.WriteMessage(websocket.TextMessage, big)
 
-	a.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err := a.ReadMessage()
-	var ne net.Error
-	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
-		t.Fatalf("the server kept the connection open (read: %v)", err)
-	}
+	expectClosed(t, a)
 }
 
 func TestShutdownClosesClients(t *testing.T) {
@@ -271,8 +278,5 @@ func TestShutdownClosesClients(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, _, err := a.ReadMessage(); err == nil {
-		t.Fatal("expected a close after shutdown")
-	}
+	expectClosed(t, a)
 }
