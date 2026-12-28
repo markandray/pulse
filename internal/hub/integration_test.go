@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -245,13 +247,16 @@ func TestOversizedMessageDropsClient(t *testing.T) {
 	a := dial(t, base, "r1")
 	join(t, a)
 
+	// The server hangs up as soon as it passes the limit, which can be before
+	// the whole message is written, so the write is allowed to fail.
 	big := bytes.Repeat([]byte("x"), 16*1024) // limit is 8 KB
-	if err := a.WriteMessage(websocket.TextMessage, big); err != nil {
-		t.Fatal(err)
-	}
+	a.WriteMessage(websocket.TextMessage, big)
+
 	a.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, _, err := a.ReadMessage(); err == nil {
-		t.Fatal("expected the server to close the connection")
+	_, _, err := a.ReadMessage()
+	var ne net.Error
+	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		t.Fatalf("the server kept the connection open (read: %v)", err)
 	}
 }
 
